@@ -9,38 +9,70 @@ on:
 
 jobs:
   scrape:
-    name: Run Findeks Automation
+    name: Run Findeks Automation (Rust)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
+      - name: Install native TLS build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Chrome (latest stable)
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Chrome & ChromeDriver (latest stable)
         uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: 'stable'
+          install-chromedriver: 'true'
+          install-dependencies: 'true'
 
-      - name: Run Findeks automation
-        run: npm test
+      - name: Run offline unit & integration tests
+        run: cargo test --locked
+
+      - name: Start ChromeDriver & run Findeks automation (Serverless)
+        run: |
+          chromedriver --port=9515 &
+          DRIVER_PID=$!
+          trap 'kill "$DRIVER_PID" 2>/dev/null || true' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:9515/status >/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "ChromeDriver failed to become ready on 127.0.0.1:9515" >&2
+            exit 1
+          fi
+
+          cargo run --release --locked -- serverless
         env:
-          FINDEKS_TC:          ${{ secrets.FINDEKS_TC }}
-          FINDEKS_PASSWORD:    ${{ secrets.FINDEKS_PASSWORD }}
-          UPSTASH_URL:         ${{ secrets.UPSTASH_URL }}
-          UPSTASH_TOKEN:       ${{ secrets.UPSTASH_TOKEN }}
-          FINDEKS_LOGIN_URL:   https://isube.findeks.com/ers/login.xhtml
+          WEBDRIVER_URL:     http://127.0.0.1:9515
+          HEADLESS:          'true'
+          FINDEKS_TC:        ${{ secrets.FINDEKS_TC }}
+          FINDEKS_PASSWORD:  ${{ secrets.FINDEKS_PASSWORD }}
+          UPSTASH_URL:       ${{ secrets.UPSTASH_URL }}
+          UPSTASH_TOKEN:     ${{ secrets.UPSTASH_TOKEN }}
+          FINDEKS_LOGIN_URL: ${{ secrets.FINDEKS_LOGIN_URL || 'https://isube.findeks.com/ers/login.xhtml' }}
 
       - name: Upload Error Screenshots
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: webdriverio-error-shots
+          name: findeks-error-shots
           path: errorShots/
+          if-no-files-found: ignore
           retention-days: 7
