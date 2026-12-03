@@ -9,3 +9,6 @@ errorShots/
 .wdio-*
 allure-results/
 allure-report/
+
+# Rust build artifacts
+target/
